@@ -6,8 +6,17 @@ Semesterprosjekt i reguleringsteknikk, Fagskolen Rogaland 2026–2027
 
 Vi har laget en fysisk modell der en ESP32 holder vannivået i en tank på et settpunkt med en PID-regulator. Målet var å kunne vise hva P-, I- og D-leddet gjør hver for seg, så vi har laget programmet slik at vi kan skru leddene av og på og endre verdiene mens det kjører. Vi har ikke brukt simulering, alt er gjort på den fysiske riggen.
 
+## Video
+
+*Videoen kommer her.*
+
+<!-- Slik legger vi inn videoen: Issues → New issue → dra videoen inn i Write-boksen og vent til den er lastet opp.
+     Kopier linken som dukker opp (https://github.com/user-attachments/assets/...) og lim den inn på linjen over,
+     med en tom linje over og under, i stedet for "Videoen kommer her". Da kan den spilles rett i README. -->
+
 ## Innhold
 
+- [Video](#video)
 - [Kort om prosjektet](#kort-om-prosjektet)
 - [Teori](#teori)
 - [Utstyr og kobling](#utstyr-og-kobling)
