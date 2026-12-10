@@ -1,275 +1,257 @@
-# PID-nivåregulering av vanntank
+# PID-regulering av nivå i vanntank
 
-**Fra teori til demonstrasjon** – semesterprosjekt i Reguleringsteknikk, Fagskolen Rogaland, 2026–2027
+Semesterprosjekt i reguleringsteknikk, Fagskolen Rogaland 2026–2027
 
 **Gruppe:** Erling Severin Vågen, Benjamin Eidet og Ole Eidet
 
-Prosjektet er en **fysisk demonstrasjon** (alternativ 1 i oppgaven): en ESP32 holder vannstanden i en tank på et ønsket nivå ved hjelp av en PID-regulator. Programmet lar oss slå P-, I- og D-leddet av og på hver for seg, slik at effekten av hvert ledd kan vises og dokumenteres. Det er ikke brukt simulering.
+Vi har laget en fysisk modell der en ESP32 holder vannivået i en tank på et settpunkt med en PID-regulator. Målet var å kunne vise hva P-, I- og D-leddet gjør hver for seg, så vi har laget programmet slik at vi kan skru leddene av og på og endre verdiene mens det kjører. Vi har ikke brukt simulering, alt er gjort på den fysiske riggen.
 
 ## Innhold
 
-- [Sammendrag](#sammendrag)
+- [Kort om prosjektet](#kort-om-prosjektet)
 - [Teori](#teori)
-- [Maskinvare](#maskinvare)
-- [Programvare](#programvare)
-- [Metodikk – slik fungerer demonstrasjonen](#metodikk)
+- [Utstyr og kobling](#utstyr-og-kobling)
+- [Programmet](#programmet)
+- [Metodikk](#metodikk)
 - [Resultater](#resultater)
 - [Refleksjon](#refleksjon)
-- [Filstruktur](#filstruktur)
+- [Arbeidsfordeling](#arbeidsfordeling)
+- [Filer i repoet](#filer-i-repoet)
 - [Feilsøking](#feilsøking)
-- [Referanser](#referanser)
+- [Kilder](#kilder)
 
 ---
 
-## Sammendrag
+## Kort om prosjektet
 
-En avstandssensor (VL53L4CD) måler hvor langt det er ned til vannflaten. ESP32 regner om til nivå, sammenligner med settpunktet og beregner hvor mye pumpa skal gå (0–100 %). Pumpa fyller tanken. Nivået synker igjen gjennom et strupt utløp.
+En avstandssensor (VL53L4CD) sitter over tanken og måler avstanden ned til vannet. ESP32 regner det om til nivå, sammenligner med settpunktet og bestemmer hvor mye pumpa skal gå (0–100 %). Pumpa henter vann fra et reservoar og fyller tanken, og vannet renner hele tiden ut igjen gjennom et strupet utløp. Det betyr at pumpa må jobbe hele tiden for å holde nivået.
 
 ```mermaid
 flowchart LR
     SP([Settpunkt]) --> SUM((Σ))
-    SUM -- "feil e" --> PID["PID-regulator<br/>(ESP32)"]
-    PID -- "0–100 %" --> TP["Tidsproporsjonal<br/>på/av, 2 s vindu"]
-    TP --> MOS["MOSFET<br/>IRLZ44N"] --> PUMPE[Pumpe 12 V]
+    SUM -- "avvik e" --> PID["PID<br/>(ESP32)"]
+    PID -- "0–100 %" --> MOS["MOSFET"] --> PUMPE[Pumpe 12 V]
     PUMPE --> TANK["Tank med<br/>strupt utløp"]
-    TANK -- nivå --> SENS["VL53L4CD<br/>avstandssensor"]
-    SENS -- "målt nivå (−)" --> SUM
+    TANK -- nivå --> SENS["Avstandssensor"]
+    SENS -- "målt nivå" --> SUM
 ```
 
-Det som gjør prosjektet egnet i undervisning:
+I prosjektbeskrivelsen skrev vi at vi skulle bruke Arduino eller Raspberry Pi og vanlig PWM på pumpa. Vi endte opp med en ESP32, og PWM fungerte ikke med pumpa vår (mer om det under [Utstyr og kobling](#utstyr-og-kobling)).
 
-| Funksjon | Hva den brukes til |
-|---|---|
-| `kp`, `ki`, `kd` kan settes hver for seg i Serial Monitor | Vise P, PI, PD og PID etter hverandre på samme tank |
-| Automatisk tuning (reléforsøk, Ziegler–Nichols-type) | Finne startverdier uten å gjette |
-| Måling av responstid ved endret settpunkt | Sammenligne tuningstiler med et tall |
-| CSV-logging og Python-skript | Grafer og nøkkeltall (stigetid, oversving, innsvingingstid, stasjonært avvik) |
+### Kom i gang
 
-### Kom i gang (kortversjon)
+1. Installer Arduino IDE med ESP32-støtte og biblioteket **STM32duino VL53L4CD**.
+2. Åpne `nivaaregulering/nivaaregulering.ino` og last opp til ESP32.
+3. Åpne Serial Monitor (115200 baud, *Newline*). Når tanken er tom, skriv `n` for å sette nullpunktet.
+4. Skriv `s50` for settpunkt 50 mm. Så enten `a` for automatisk tuning, eller f.eks. `kp2`, `ki0.05` og `g` for å kjøre med egne verdier.
 
-1. Installer Arduino IDE, ESP32-støtte og biblioteket **STM32duino VL53L4CD** (se [Programvare](#programvare)).
-2. Åpne `nivaaregulering/nivaaregulering.ino`, velg riktig kort og last opp.
-3. Åpne Serial Monitor (115200 baud, linjeslutt *Newline*). Med **tom tank**: skriv `n`.
-4. Skriv `s50` (settpunkt 50 mm), deretter `a` for automatisk tuning – eller `kp2`, `ki0.05`, `g` for manuell kjøring.
-
-> **Sikkerhet:** Nettadapteren er 230 V og skal stå tørt, unna vann. Programmet har ingen automatisk nødstopp i vanlig drift (se [Refleksjon](#refleksjon)), så følg med under kjøring og hold utløpet åpent. `g` stopper pumpa.
+> **Obs:** Strømadapteren er 230 V og må stå tørt. Programmet har ingen automatisk nødstopp, så noen må følge med når det kjører. `g` stopper pumpa.
 
 ---
 
 ## Teori
 
-### Den lukkede reguleringssløyfen
+### Reguleringssløyfen
 
-| Symbol | Betydning | I vårt system |
+| Symbol | Hva det er | Hos oss |
 |---|---|---|
-| $r$ | settpunkt (ønsket verdi) | ønsket nivå i mm over tom tank |
-| $y$ | prosessverdi (målt) | målt nivå i mm |
-| $e = r - y$ | reguleringsavvik | hvor langt nivået er fra ønsket |
-| $u$ | styresignal | pumpeeffekt 0–100 % |
+| $r$ | settpunkt | nivået vi vil ha (mm) |
+| $y$ | målt verdi | nivået sensoren måler (mm) |
+| $e = r - y$ | avvik | hvor langt unna vi er |
+| $u$ | pådrag | hvor mye pumpa går (0–100 %) |
 
-Regulatoren leser $e$ og bestemmer $u$. Pumpa endrer nivået, sensoren måler det, og sløyfen er sluttet.
+Regulatoren ser på avviket og regner ut et pådrag. Pumpa endrer nivået, sensoren måler det nye nivået, og sånn går det rundt. Det er det som kalles en lukket sløyfe.
 
-### P – proporsjonal: reagerer på nåværende avvik
+### P-leddet
 
 $$u_P = K_p \cdot e$$
 
-Jo større avvik, jo kraftigere pådrag. Større $K_p$ gir raskere respons og mindre avvik, men også mer oscillasjon. Hvis $K_p$ blir for stor, begynner sløyfen å svinge uavbrutt.
+P-leddet ser bare på avviket akkurat nå. Er vi langt unna settpunktet, går pumpa mye, er vi nærme, går den lite. Høyere $K_p$ gjør at det går fortere, men blir den for høy begynner nivået å svinge.
 
-**Stasjonært avvik.** For å holde nivået konstant må pumpa levere akkurat det som renner ut: $u_{ss} > 0$. En ren P-regulator gir $u = K_p \cdot e$, så den kan bare levere dette pådraget hvis det finnes et avvik:
+Problemet med bare P hos oss er at pumpa *må* gå litt hele tiden for å holde nivået, siden vannet renner ut. Men P-leddet gir bare pådrag når det er et avvik. Derfor blir nivået liggende litt under settpunktet. Det kalles stasjonært avvik:
 
 $$e_{ss} = \frac{u_{ss}}{K_p}$$
 
-Større $K_p$ gir mindre avvik, men avviket forsvinner aldri. Dette er den første effekten vi viser i demonstrasjonen, og vi kan sjekke formelen mot målingene (verdien $u_{ss}$ finner vi som *bias* ved tuningen).
+der $u_{ss}$ er pådraget som trengs for å holde nivået. Med høyere $K_p$ blir avviket mindre, men det blir aldri helt borte. Dette er noe av det første vi viser i demonstrasjonen.
 
-### I – integral: adresserer akkumulerte, vedvarende avvik
+### I-leddet
 
-$$u_I = K_i \int_0^t e(\tau)\,d\tau = \frac{K_p}{T_i}\int_0^t e(\tau)\,d\tau$$
+$$u_I = K_i \int_0^t e(\tau)\,d\tau$$
 
-Integralet summerer avviket over tid. Så lenge det finnes et avvik, vokser integralet og endrer pådraget. Det stopper først når $e = 0$. Derfor fjerner I-leddet det stasjonære avviket: integralet «husker» pådraget som trengs for å holde nivået.
+I-leddet summerer opp avviket over tid. Så lenge det er et avvik fortsetter det å øke pådraget, og det stopper først når avviket er null. Det er derfor I-leddet fjerner det stasjonære avviket.
 
-Bivirkninger: I-leddet reagerer sent, kan gi **oversving**, og kan gi **integrallagring (windup)**. Hvis pumpa står på 100 % i lang tid, vokser integralet langt over det som trengs, og må «tømmes» ved at nivået går over settpunktet.
+Ulempen er at det er tregt og kan gi oversving. Hvis pumpa står på 100 % lenge (for eksempel når vi starter med tom tank), fortsetter integralet å vokse selv om pumpa ikke kan gå fortere. Da må nivået gå over settpunktet før integralet blir «tømt» igjen. Det heter integrallagring eller windup.
 
-### D – derivat: ser på endringstakten og forutser
+### D-leddet
 
-$$u_D = K_d \cdot \frac{de}{dt} = K_p T_d \cdot \frac{de}{dt}$$
+$$u_D = K_d \cdot \frac{de}{dt}$$
 
-D-leddet reagerer på *hvor fort* nivået nærmer seg settpunktet og bremser før det er der. Det demper oversving og svingninger. D-leddet forsterker også **støy**: en liten, rask variasjon i målingen gir en stor derivert. I praksis må D filtreres, og det brukes sjelden hvis målingen er støyete eller prosessen er treg. En tank med strupt utløp er ganske treg, så vi forventer en moderat effekt av D.
+D-leddet ser på hvor fort nivået endrer seg. Hvis nivået stiger fort mot settpunktet, tar D-leddet ned pådraget litt før vi er framme, sånn at det ikke skyter over. Problemet er at det også reagerer på støy i målingen, siden små hopp i målingen gir stor derivert. Tanken vår er ganske treg, så vi regnet med at D ikke ville gjøre så mye.
 
-### Summen: styresignalet
+### Alt sammen
 
 $$u(t) = K_p\,e(t) + K_i\int_0^t e(\tau)\,d\tau + K_d\,\frac{de(t)}{dt}$$
 
-| Ledd | Ser på | Spørsmålet leddet stiller |
+En enkel måte å huske det på:
+
+| Ledd | Ser på | «Spørsmålet» |
 |---|---|---|
-| P | nåtid | «Hvor langt unna er vi nå?» |
-| I | fortid | «Hvor lenge og hvor mye har vi vært unna?» |
-| D | framtid | «Hvor fort er vi på vei mot (eller bort fra) målet?» |
+| P | nå | Hvor langt unna er vi? |
+| I | fortiden | Hvor lenge har vi vært unna? |
+| D | framover | Hvor fort nærmer vi oss? |
 
-### Effekt av å øke hver parameter (tommelfingerregel)
+Hva som skjer når man øker hver parameter (tommelfingerregel):
 
-| Parameter | Stigetid | Oversving | Innsvingingstid | Stasjonært avvik |
+| Øker | Stigetid | Oversving | Innsvingingstid | Stasjonært avvik |
 |---|---|---|---|---|
-| $K_p$ ↑ | kortere | større | liten endring | mindre |
-| $K_i$ ↑ | kortere | større | lengre | fjernes |
-| $K_d$ ↑ | liten endring | mindre | kortere | ingen endring |
+| $K_p$ | kortere | mer | ca. lik | mindre |
+| $K_i$ | kortere | mer | lengre | borte |
+| $K_d$ | ca. lik | mindre | kortere | ingen endring |
 
-### Praktiske utfordringer
+### Praktiske problemer og hva vi gjorde med dem
 
-| Utfordring | Årsak | Hva vi gjør |
-|---|---|---|
-| Stasjonært avvik | P alene kan ikke holde pådraget uten avvik | Legge til I-ledd |
-| Integrallagring og oversving | Integralet vokser mens pumpa er mettet | Integralet stoppes når utgangen er mettet i samme retning, og begrenses til 0–100 % |
-| Støy i D | Derivasjon forsterker støy | Derivatet regnes på målingen (ikke feilen), lavpassfiltreres og tas bare én gang per pumpevindu |
-| Ukjent tuning | Hver tank og pumpe er forskjellig | Manuell tuning trinn for trinn, og automatisk tuning |
-| Ikke-lineær prosess | Utstrømmingen øker med nivået, så tankens oppførsel varierer med nivået | Tuningtabell med verdier for flere nivåer, interpolert mellom nivåene |
-| Pumpa tåler ikke PWM | Se [Maskinvare](#maskinvare) | Tidsproporsjonal på/av-styring |
+| Problem | Hva vi gjorde |
+|---|---|
+| Stasjonært avvik med bare P | La til I-ledd |
+| Integrallagring / oversving | Integralet stopper når pumpa allerede står på 0 % eller 100 %, og det kan ikke bli større enn 0–100 % |
+| Støy i D-leddet | D regnes på målingen i stedet for avviket, og filtreres |
+| Hvordan finne gode verdier | Prøving og feiling, og automatisk tuning |
+| Tanken oppfører seg ulikt på forskjellige nivåer | Programmet kan lagre tuning for flere nivåer |
+| Pumpa tålte ikke PWM | Av/på-styring i vinduer på 2 sekunder |
 
 ### Tuning
 
-**Manuell metode (brukt i demonstrasjonen).** Start med bare P. Øk $K_p$ til responsen er rask uten å svinge for mye. Legg til I for å fjerne avviket. Legg til D om oversvinget er for stort. Hvert trinn dokumenteres.
+Vi har brukt to måter å tune på:
 
-**Ziegler–Nichols.** Metoden bygger på to størrelser: den kritiske forsterkningen $K_u$ (der sløyfen så vidt svinger jevnt) og svingeperioden $T_u$. Å drive en tank til ustabilitet er uønsket, så vi bruker i stedet **reléforsøket** til Åström og Hägglund: regulatoren byttes ut med en av/på-bryter med hysterese rundt nivået vi vil regulere. Systemet begynner da å svinge kontrollert, og vi leser av amplituden $a$ og perioden $T_u$:
+**Manuelt:** Starte med bare P og øke til det går raskt uten for mye svinging. Så legge til I for å få bort avviket, og til slutt D hvis det er mye oversving.
+
+**Automatisk (relé-metoden):** Vanlig Ziegler–Nichols går ut på å øke $K_p$ til systemet svinger, men det ville vi ikke gjøre med en vanntank. I stedet slår programmet pumpa av og på rundt settpunktet, sånn at nivået svinger litt opp og ned. Ut fra hvor mye og hvor fort det svinger, regner programmet ut $K_u$ og $T_u$:
 
 $$K_u = \frac{4d}{\pi\sqrt{a^2-\varepsilon^2}}$$
 
-der $d$ er halvt pådragsutslag (%), $a$ er amplituden (mm) og $\varepsilon$ er hysteresen (mm). Fra $K_u$ og $T_u$ regnes parameterne ut:
+der $d$ er halve pådragsutslaget, $a$ er amplituden og $\varepsilon$ er hysteresen. Så brukes en av disse reglene:
 
-| Stil i programmet | Regel | $K_p$ | $T_i$ | $T_d$ |
+| Kommando | Regel | $K_p$ | $T_i$ | $T_d$ |
 |---|---|---|---|---|
 | `r1` rolig | Tyreus–Luyben PI | $0{,}31\,K_u$ | $2{,}2\,T_u$ | – |
-| `r2` rask (standard) | Ziegler–Nichols PI | $0{,}45\,K_u$ | $T_u/1{,}2$ | – |
-| `r3` raskast | Ziegler–Nichols PID | $0{,}60\,K_u$ | $T_u/2$ | $T_u/8$ |
+| `r2` rask | Ziegler–Nichols PI | $0{,}45\,K_u$ | $T_u/1{,}2$ | – |
+| `r3` raskest | Ziegler–Nichols PID | $0{,}60\,K_u$ | $T_u/2$ | $T_u/8$ |
 
-med $K_i = K_p/T_i$ og $K_d = K_p T_d$. Rask respons gir som regel mer oversving. Det er en avveining vi viser i resultatene.
+($K_i = K_p/T_i$ og $K_d = K_p \cdot T_d$.)
 
 ---
 
-## Maskinvare
+## Utstyr og kobling
 
-| Del | Spesifikasjon | Rolle |
+| Del | Info | Brukes til |
 |---|---|---|
-| ESP32-utviklingskort | 3,3 V logikk | Regulator og kommunikasjon |
-| Avstandssensor | VL53L4CD, I²C | Måler avstand til vannflaten |
-| Pumpe | Kjell VMA421, 5–12 V, 4,2 W, maks 240 l/t, IP68 | Fyller tanken |
-| MOSFET | IRLZ44N (logikknivå, TO-220) | Bryter pumpestrømmen |
-| Gatemotstand | 150 Ω | Begrenser strømmen inn i gaten |
-| Pulldown | 10 kΩ gate → GND | Holder pumpa av mens ESP32 starter |
-| Flyback-diode | 1N5819 eller 1N4007 | Tar imot spenningspiggen fra motoren når MOSFET-en slår av |
-| Elektrolyttkondensator | 470 µF / 16 V | Jevner ut forsyningen |
-| Nettadapter | 12 V / 1 A (12 W), kabelen delt og ført til koblingsbrett | Forsyning til pumpa |
-| Tank | strupt utløp og reservoar, se tankdata under | Prosessen som reguleres |
+| ESP32 | 3,3 V | Regulator |
+| VL53L4CD | avstandssensor, I²C | Måler avstand til vannet |
+| Pumpe | Kjell VMA421, 12 V, 4,2 W, maks 240 l/t | Fyller tanken |
+| MOSFET | IRLZ44N | Slår pumpa av og på |
+| Motstand 150 Ω | på gaten | Begrenser strøm inn i gaten |
+| Motstand 10 kΩ | gate til GND | Holder pumpa av når ESP32 starter |
+| Diode | 1N5819 / 1N4007 | Beskytter mot spenningspigg fra motoren |
+| Kondensator | 470 µF / 16 V | Jevner ut forsyningen |
+| Strømadapter | 12 V / 1 A | Strøm til pumpa |
+| Tank og reservoar | med strupt utløp | Prosessen vi regulerer |
 
 **Tankdata** (fylles inn):
 
-| Størrelse | Verdi |
+| | Verdi |
 |---|---|
-| Tankvolum / grunnflate | |
-| Sensorens høyde over tom tank (referanseavstand) | |
-| Høyeste nivå som brukes | |
-| Utløp (type og åpning) | |
+| Volum / grunnflate | |
+| Avstand fra sensor til bunnen | |
+| Høyeste nivå vi bruker | |
+| Utløp | |
 
 ### Kobling
 
 | Fra | Til |
 |---|---|
-| ESP32 GPIO 18 | 150 Ω → MOSFET **gate** |
+| ESP32 GPIO 18 | 150 Ω → MOSFET gate |
 | MOSFET gate | 10 kΩ → GND |
-| MOSFET **source** | GND |
-| MOSFET **drain** | pumpe − og diodens anode |
+| MOSFET source | GND |
+| MOSFET drain | pumpe − og diodens anode |
 | Pumpe + | +12 V |
-| Diodens katode (stripe) | +12 V |
-| 470 µF | over +12 V og GND (plussbenet mot +12 V) |
-| Adapter − | GND (felles med ESP32 GND) |
+| Diodens katode (stripen) | +12 V |
+| 470 µF | mellom +12 V og GND |
+| Adapter − | GND (felles med ESP32) |
 | Sensor VIN / GND | ESP32 3V3 / GND |
 | Sensor SDA / SCL | ESP32 GPIO 8 / GPIO 9 |
 
-MOSFET-en brytes på «lavsiden»: den kobler pumpas minuspol til GND. ESP32 leverer bare en styrespenning til gaten og belastes nesten ikke.
+MOSFET-en sitter på minussiden av pumpa. ESP32 gir bare et signal til gaten, så den trenger nesten ikke levere noe strøm.
 
-![Oversikt over oppkoblingen på koblingsbrett](bilder/oppkobling_oversikt.jpg)
+![Oppkoblingen](bilder/oppkobling_oversikt.jpg)
 
-![Nærbilde av ESP32, MOSFET, motstander, diode og kondensator](bilder/oppkobling_naerbilde.jpg)
+![Nærbilde av koblingsbrettet](bilder/oppkobling_naerbilde.jpg)
 
-### Designvalg og observasjoner
+### Ting vi fant ut underveis
 
-- **Pumpa tåler ikke vanlig PWM.** Under testing gikk pumpa først ved full utgang (255 av 255) og stoppet ved 254. Det tyder på at pumpa har innebygd elektronikk som ikke tåler at spenningen hakkes (dette er en slutning fra testen, databladet oppgir det ikke). Løsningen er **tidsproporsjonal styring**: i hvert vindu på 2 s står pumpa på med full spenning i en andel av tiden som tilsvarer pådraget. 40 % betyr 0,8 s på og 1,2 s av. Snittflyten blir proporsjonal med pådraget.
-- **Logikknivå-MOSFET.** ESP32 gir 3,3 V. Derfor IRLZ44N, som er åpen allerede ved lav gatespenning.
-- **Spenning over pumpa.** Ved full drift målte vi 10–11 V over pumpa (adapter under last og kontaktmotstand i koblingsbrettet). Det er innenfor pumpas område og påvirker reguleringen lite, siden regulatoren virker på nivået og ikke på spenningen.
-- **Pumpa fyller bare.** Nivået kan bare synke ved at vann renner ut gjennom utløpet. Regulatoren kan derfor aldri senke nivået raskere enn utløpet tillater.
+- **Pumpa tålte ikke PWM.** Da vi testet, gikk pumpa bare når vi ga den 255 av 255. På 254 stoppet den helt. Vi tror pumpa har innebygd elektronikk som ikke liker at spenningen hakkes opp, men det står ikke i databladet. Løsningen ble å styre den av og på i vinduer på 2 sekunder. Hvis pådraget er 40 %, står pumpa på i 0,8 s og av i 1,2 s.
+- **MOSFET.** ESP32 gir bare 3,3 V ut, så vi trengte en MOSFET som slår helt på ved lav spenning. Derfor IRLZ44N.
+- **Spenning.** Vi målte 10–11 V over pumpa når den gikk for fullt. Det er litt lavere enn 12 V, men det har ikke så mye å si for reguleringen.
+- **Pumpa kan bare fylle.** Nivået går bare ned ved at vannet renner ut, så regulatoren kan ikke få nivået ned fortere enn utløpet tillater.
 
 ---
 
-## Programvare
+## Programmet
 
-**Installasjon**
+**Oppsett i Arduino IDE:**
 
-1. Arduino IDE med ESP32-støtte (Arduino-ESP32, kjerne 3.x).
-2. Bibliotek: **STM32duino VL53L4CD** (Verktøy → Administrer biblioteker).
-3. Åpne `nivaaregulering/nivaaregulering.ino`, velg riktig ESP32-kort og port.
-4. Har kortet innebygd USB (to USB-C-porter): sett *USB CDC On Boot* til *Enabled* for å se utskrift.
-5. Sett *Erase All Flash Before Sketch Upload* til *Disabled*, ellers slettes lagret tuning ved hver opplasting.
-6. Serial Monitor: **115200 baud**, linjeslutt **Newline**.
+1. ESP32-støtte (Arduino-ESP32 3.x) og biblioteket **STM32duino VL53L4CD**.
+2. Åpne `nivaaregulering/nivaaregulering.ino`, velg kort og port.
+3. Hvis kortet har to USB-C-porter: sett *USB CDC On Boot* til *Enabled*.
+4. Sett *Erase All Flash Before Sketch Upload* til *Disabled*, ellers forsvinner lagret tuning.
+5. Serial Monitor: 115200 baud, *Newline*.
 
-### Hvordan programmet fungerer
-
-`loop()` gjør fire ting om og om igjen: håndterer kommandoer fra Serial Monitor, leser sensoren, styrer pumpa og passer på at sensoren lever.
+### Hvordan det fungerer
 
 | Del | Hva den gjør |
 |---|---|
-| **Sensor** | Én måling hvert 500 ms (200 ms måletid). Bare målinger med `range_status == 0` brukes. Medianen av de tre siste gyldige målingene fjerner enkeltavvik. Nivå = referanse − avstand. |
-| **Sensorvern** | Henger I²C-bussen seg opp, sendes ni klokkepulser og en stoppbetingelse. Kommer det ingen data på 2 s, startes sensoren på nytt, og pumpa slås av mens det pågår. |
-| **PID** | Beregnes én gang per pumpevindu ($\Delta t$ = 2 s). Parallellform med $K_p$ [%/mm], $K_i$ [%/(mm·s)], $K_d$ [%·s/mm]. |
-| **D-leddet** | Regnes på målingen, ikke avviket (ingen spark ved endret settpunkt), og lavpassfiltreres: `dFilt = 0,7·dFilt + 0,3·ny`. |
-| **Anti-windup** | Integreringen stopper når utgangen er mettet i samme retning som avviket. Integralet begrenses til 0–100 %. |
-| **Pumpestyring** | Tidsproporsjonal på/av i 2 s vindu. Pulser kortere enn 200 ms samles opp til neste vindu, slik at små pådrag ikke går tapt. |
+| Sensor | Måler hvert 500 ms. Vi tar medianen av de tre siste målingene for å fjerne enkeltfeil. Nivå = avstand til tom tank − målt avstand. |
+| Sensorvern | Hvis sensoren henger seg, starter programmet den på nytt og slår av pumpa så lenge. |
+| PID | Regnes ut én gang per pumpevindu (hvert 2. sekund). |
+| D-leddet | Regnes på målingen og ikke avviket, så det ikke blir et «spark» når vi endrer settpunkt. Filtreres med `dFilt = 0,7·dFilt + 0,3·ny`. |
+| Anti-windup | Integralet slutter å vokse når pumpa allerede står på max eller min. |
+| Pumpestyring | Av/på i 2 s vinduer. Veldig korte pulser (under 200 ms) spares til neste vindu. |
 
 ### Automatisk tuning
 
-```mermaid
-stateDiagram-v2
-    [*] --> AV
-    AV --> FYLL: a
-    FYLL --> RELE1: nivå nådd settpunktet
-    RELE1 --> RELE2: finner bias (pådraget som holder nivået)
-    RELE2 --> AV: stabile svingninger gir Ku og Tu, PID starter
-    FYLL --> AV: avbrutt
-    RELE1 --> AV: avbrutt
-    RELE2 --> AV: avbrutt
-```
+1. **Fyll:** pumpa går på 70 % til nivået når settpunktet.
+2. **Relé 1:** pumpa slås av og på rundt settpunktet (±3 mm). Programmet finner hvor mye pådrag som trengs for å holde nivået (bias).
+3. **Relé 2:** pumpa svinger rundt bias. Programmet måler perioden $T_u$ og amplituden og regner ut $K_u$.
+4. Verdiene lagres i minnet for det nivået (opptil 6 nivåer). Mellom nivåene regnes verdiene ut ved interpolering.
 
-1. **FYLL:** pumpa går på 70 % til nivået når settpunktet.
-2. **RELE1:** av/på rundt settpunktet (hysterese ±3 mm). Programmet måler snittpådraget som holder nivået (**bias**).
-3. **RELE2:** reléet svinger symmetrisk rundt bias. Programmet måler perioden $T_u$ og amplituden, og regner ut $K_u$.
-4. $K_p$, $K_i$, $K_d$ og bias lagres i en tabell (maks. 6 nivåer) i flashminnet. Mellom tuningnivåene interpoleres verdiene lineært. Integralet starter på bias slik at overgangen til PID blir myk.
-
-Tuningen avbrytes automatisk ved: nivå over settpunktet + 40 mm, 6 min uten å nå settpunktet, 8 min uten svingninger, 25 min totalt, eller `g`/`a` fra brukeren.
+Tuningen stopper av seg selv hvis nivået blir 40 mm over settpunktet, hvis det tar for lang tid, eller hvis vi skriver `g` eller `a`.
 
 ### Kommandoer
 
-| Kommando | Funksjon |
+| Kommando | Hva den gjør |
 |---|---|
-| `n` | Referanse = nåværende avstand (**tom tank**) |
-| `t<mm>` | Referanse manuelt, f.eks. `t250` |
-| `s<mm>` | Settpunkt (nivå i mm over tom tank), f.eks. `s50` |
+| `n` | Setter nullpunkt (tom tank) |
+| `t<mm>` | Setter nullpunkt manuelt, f.eks. `t250` |
+| `s<mm>` | Settpunkt, f.eks. `s50` |
 | `g` | Start/stopp regulering |
-| `o<pct>` / `o` | Manuell utgang 0–100 %, f.eks. `o40` / tilbake til PID |
-| `kp<v>` `ki<v>` `kd<v>` | Manuell PID, f.eks. `kp2.5` (slår av automatiske verdier; `ki` nullstiller integralet) |
-| `u` | Automatiske verdier fra tabellen av/på |
-| `a` | Start/avbryt automatisk tuning ved nåværende settpunkt |
-| `r1` `r2` `r3` | Tuningstil: rolig / rask / raskest (regner om tabellen) |
+| `o<pct>` / `o` | Manuelt pådrag, f.eks. `o40` / tilbake til PID |
+| `kp<v>` `ki<v>` `kd<v>` | Sette P, I og D manuelt, f.eks. `kp2.5` |
+| `u` | Bruk automatiske verdier av/på |
+| `a` | Start/stopp automatisk tuning |
+| `r1` `r2` `r3` | Rolig / rask / raskest tuning |
 | `l` / `c` | Vis / slett tuningtabellen |
-| `e` / `IMPORT …` | Skriv ut / gjenopprett en sikkerhetskopi av tabellen |
-| `y<mm>` `f<pct>` | Hysterese og pådrag under tuning (standard 3 mm og 70 %) |
-| `w<ms>` `m<ms>` | Pumpevindu (2000) og minste på-tid (200) |
-| `p` | Serial Plotter-format av/på |
-| `v` / `v1` / `v0` | CSV-logg av/på (brukes av `logg.py`) |
-| `?` / `h` | Vis alle verdier / hjelp |
+| `e` / `IMPORT …` | Ta backup / hente tilbake tabellen |
+| `y<mm>` `f<pct>` | Hysterese og pådrag under tuning |
+| `w<ms>` `m<ms>` | Pumpevindu og korteste på-tid |
+| `p` | Format for Serial Plotter |
+| `v` / `v1` / `v0` | CSV-logging (brukes av `logg.py`) |
+| `?` / `h` | Vis verdier / hjelp |
 
-Referanse, settpunkt og tuningtabell lagres i flashminnet og ligger der etter strømbrudd. Reguleringen starter alltid **av**.
+Nullpunkt, settpunkt og tuning blir lagret og er der fortsatt etter strømbrudd. Reguleringen starter alltid som **av**.
 
-Hver statuslinje (hvert 2. sekund) viser modus, nivå, settpunkt, avvik, pådrag og integralverdi:
+Hvert 2. sekund skrives en statuslinje, f.eks.:
 `[PID] niva  45.0 mm | settpunkt  50.0 | feil   5.0 | ut  52.3 % | I  40.1 | avstand 255 mm`
 
-### Python-verktøy
+### Python-skript
 
 ```
 pip install pyserial matplotlib
@@ -277,206 +259,209 @@ pip install pyserial matplotlib
 
 | Skript | Hva det gjør |
 |---|---|
-| `python/logg.py <navn> [port]` | Leser data fra ESP32 og lagrer `data/<navn>.csv`. Det du skriver i terminalen sendes som kommandoer. Lukk Serial Monitor først. |
-| `python/plott.py data/a.csv data/b.csv …` | Tegner grafer i `grafer/`, regner ut nøkkeltall for det siste steget i settpunktet og skriver en markdown-tabell. |
+| `python/logg.py <navn> [port]` | Logger data fra ESP32 til `data/<navn>.csv`. Det vi skriver i terminalen sendes som kommandoer. Serial Monitor må være lukket. |
+| `python/plott.py data/a.csv data/b.csv …` | Lager grafer i `grafer/` og regner ut stigetid, oversving osv. |
 
-CSV-kolonner: `tid_s, settpunkt_mm, niva_mm, utgang_pct, kp, ki, kd, modus` (modus: 0 av, 1 PID, 2 manuell, 3 autotuning).
+Kolonnene i CSV-filen: `tid_s, settpunkt_mm, niva_mm, utgang_pct, kp, ki, kd, modus` (modus 0 = av, 1 = PID, 2 = manuell, 3 = tuning).
 
-Nøkkeltallene regnes på et glidende snitt over 5 målinger:
+Hvordan vi regner ut nøkkeltallene:
 
-| Nøkkeltall | Definisjon |
+| Nøkkeltall | Hvordan |
 |---|---|
 | Stigetid | tid fra 10 % til 90 % av steget |
-| Oversving | høyeste nivå utover settpunktet, i prosent av stegstørrelsen |
-| Innsvingingstid | siste gang nivået var mer enn ±3 mm fra sluttverdien |
-| Stasjonært avvik | settpunkt − sluttverdi (snitt av siste 30 s) |
+| Oversving | hvor mye nivået går over settpunktet, i % av steget |
+| Innsvingingstid | når nivået holder seg innenfor ±3 mm |
+| Stasjonært avvik | settpunkt minus snittet de siste 30 s |
 
 ---
 
 ## Metodikk
 
-### Oppstart og kalibrering
+### Oppstart
 
-1. Pumpa i reservoaret, sensoren montert rett over tanken og peker rett ned. Tanken er tom.
+1. Pumpa i reservoaret, sensoren rett over tanken og peker rett ned. Tanken er tom.
 2. Last opp programmet og åpne Serial Monitor.
-3. Skriv `n`. Programmet lagrer nå avstanden til tom tank som referanse (nivå 0).
-4. **Åpen sløyfe-test:** skriv `s50`, `g`, deretter `o30`, `o50` og `o70`. Nivået skal stige, og vi ser omtrent hvor fort pumpa fyller ved ulike pådrag. Skriv `o` for å gå tilbake til PID, og `g` for å stoppe.
+3. Skriv `n` for å sette nullpunktet.
+4. Test uten regulering: `s50`, `g`, og så `o30`, `o50` og `o70`. Da ser vi hvor fort pumpa fyller med forskjellig pådrag. `o` går tilbake til PID, `g` stopper.
 
-### Forsøksoppsett
+### Hvordan vi gjør forsøkene
 
-For at forsøkene skal kunne sammenlignes bruker vi **samme start og samme steg hver gang**: først holde et lavt nivå (f.eks. 40 mm), deretter et steg til et høyere nivå (f.eks. 80 mm). Tilpass nivåene til tanken. Ett forsøk logges slik:
+For å kunne sammenligne forsøkene starter vi likt hver gang: først holder vi et lavt nivå (f.eks. 40 mm), så endrer vi settpunktet til et høyere nivå (f.eks. 80 mm) og ser på responsen. Ett forsøk ser sånn ut:
 
 ```
-python python/logg.py p_kp2        (starter loggingen)
-> kp2        (nå er du inne i programmet, hver linje sendes til ESP32)
+python python/logg.py p_kp2
+> kp2
 > ki0
 > kd0
 > s40
-> g          (vent til nivået har stabilisert seg ved 40 mm)
-> s80        (steget – her starter responsen vi måler)
-           (vent 2–3 minutter)
-Ctrl+C       (stopper og lagrer data/p_kp2.csv)
+> g        (vent til nivået står stille på 40)
+> s80      (her starter steget vi måler)
+           (vent 2–3 min)
+Ctrl+C     (lagrer data/p_kp2.csv)
 ```
 
-Slå av regulering (`g`) mellom forsøkene og la nivået synke til startnivået, slik at hvert forsøk starter likt.
+Mellom hvert forsøk skrur vi av reguleringen og lar nivået synke tilbake.
 
-### Forsøksplan
+### Forsøk
 
-| Forsøk | Innstilling | Hva vi forventer å se |
+| Forsøk | Hva vi gjør | Hva vi forventer |
 |---|---|---|
-| **E1 – P** | `ki0`, `kd0`, tre verdier for `kp` (f.eks. 0,5×, 1× og 2× den tunede $K_p$) | Stasjonært avvik $e_{ss}=u_{ss}/K_p$. Høyere $K_p$ gir mindre avvik og raskere respons, men mer oscillasjon. |
-| **E2 – PI** | Behold $K_p$ fra E1, `ki` i tre trinn | Avviket forsvinner. Høy $K_i$ gir oversving og oscillasjon. |
-| **E3 – PID** | Behold $K_p$ og $K_i$, legg til `kd` i tre trinn | Mindre oversving og raskere innsvinging. For stor $K_d$ gir urolig pumpe og tregere respons på grunn av støy. |
-| **E4 – Autotuning** | `s50`, `a`, deretter `r1`, `r2`, `r3` | Verdier for $K_u$, $T_u$, bias. Responstiden skrives ut ved nytt settpunkt (steg på 10 mm eller mer). |
-| **E5 – Forstyrrelse** | Åpne utløpet mer, eller hell i en liten mengde vann, mens P, PI og PID holder nivået | PI og PID kommer tilbake til settpunktet. P alene stabiliserer seg på et nytt nivå med avvik. |
+| E1 – P | Bare P, tre ulike $K_p$ | Stasjonært avvik. Større $K_p$ gir mindre avvik, men mer svinging. |
+| E2 – PI | Samme $K_p$, tre ulike $K_i$ | Avviket forsvinner. Høy $K_i$ gir oversving. |
+| E3 – PID | Samme $K_p$ og $K_i$, tre ulike $K_d$ | Mindre oversving. For høy $K_d$ gir urolig pumpe. |
+| E4 – Autotuning | `s50`, `a`, så `r1`, `r2`, `r3` | Verdier for $K_u$, $T_u$ og bias, og forskjell i responstid. |
+| E5 – Forstyrrelse | Åpne utløpet mer eller helle i vann | PI og PID kommer tilbake til settpunktet, P blir liggende med avvik. |
 
-**Dokumentasjon:** Alle forsøk logges med `logg.py`, og `plott.py` lager graf og nøkkeltall. Vi noterer også hva vi ser og hører (pumpa som går hakkete, nivået som svinger osv.).
+Alle forsøkene logges med `logg.py`, og vi lager grafer med `plott.py`. Vi skriver også ned det vi ser og hører underveis.
 
 ---
 
 ## Resultater
 
-> **Fylles ut etter målingene.** Tabellene under har «forventet» fra teorien ferdig utfylt. Kolonnene med målte verdier skal fylles med egne data fra `plott.py`. Fjern denne merknaden når tabellene er ferdige. Grafene limes inn med `![beskrivelse](grafer/filnavn.png)`.
+> **Ikke ferdig, fylles inn etter målingene.** Tallene kommer fra `plott.py`. Grafer legges inn med `![tekst](grafer/filnavn.png)`.
 
-### Karakterisering av systemet
+### Systemet
 
-| Størrelse | Verdi |
+| | Verdi |
 |---|---|
-| Fyllhastighet ved 30 % / 50 % / 70 % pådrag | |
-| Laveste pådrag der nivået begynner å stige | |
-| Støy i nivåmålingen (typisk variasjon i mm ved konstant nivå) | |
+| Fyllhastighet ved 30 / 50 / 70 % | |
+| Laveste pådrag der nivået stiger | |
+| Støy i målingen (mm) | |
 
-### Automatisk tuning (E4)
+### Autotuning (E4)
 
-| Settpunkt [mm] | $K_u$ [%/mm] | $T_u$ [s] | Bias [%] | $K_p$ | $K_i$ | $K_d$ | Stil |
+| Settpunkt [mm] | $K_u$ | $T_u$ [s] | Bias [%] | $K_p$ | $K_i$ | $K_d$ | Stil |
 |---|---|---|---|---|---|---|---|
 | | | | | | | | |
 
-### P-regulering (E1)
+### P (E1)
 
-Forventet: stasjonært avvik $e_{ss}=u_{ss}/K_p$, mindre avvik og mer oscillasjon for høyere $K_p$.
-
-| Forsøk | $K_p$ | Stigetid [s] | Oversving [%] | Innsvingingstid [s] | Stasjonært avvik [mm] | Forventet avvik $u_{ss}/K_p$ [mm] |
+| Forsøk | $K_p$ | Stigetid [s] | Oversving [%] | Innsvingingstid [s] | Stasjonært avvik [mm] | Beregnet $u_{ss}/K_p$ [mm] |
 |---|---|---|---|---|---|---|
 | | | | | | | |
 
-Graf: *(legg inn)*
+Graf:
 
-Observasjoner:
+Hva vi så:
 
-### PI-regulering (E2)
-
-Forventet: stasjonært avvik går mot 0. Høyere $K_i$ gir mer oversving.
+### PI (E2)
 
 | Forsøk | $K_p$ | $K_i$ | Stigetid [s] | Oversving [%] | Innsvingingstid [s] | Stasjonært avvik [mm] |
 |---|---|---|---|---|---|---|
 | | | | | | | |
 
-Graf: *(legg inn)*
+Graf:
 
-Observasjoner:
+Hva vi så:
 
-### PID-regulering (E3)
-
-Forventet: D-leddet demper oversvinget. For høy $K_d$ gir en urolig pumpe.
+### PID (E3)
 
 | Forsøk | $K_p$ | $K_i$ | $K_d$ | Stigetid [s] | Oversving [%] | Innsvingingstid [s] | Stasjonært avvik [mm] |
 |---|---|---|---|---|---|---|---|
 | | | | | | | | |
 
-Graf: *(legg inn)*
+Graf:
 
-Observasjoner:
+Hva vi så:
 
-### Sammenligning P, PI og PID
+### P, PI og PID sammenlignet
 
-Sammenligningsgrafen lages av `python python/plott.py data/p.csv data/pi.csv data/pid.csv` og ligger i `grafer/sammenlikning.png`.
+Lages med `python python/plott.py data/p.csv data/pi.csv data/pid.csv`.
 
-Graf: *(legg inn)*
+Graf:
 
 ### Tuningstiler og forstyrrelse (E4 og E5)
 
-| Stil | Responstid (90 %) [s] | Oversving [%] | Merknad |
+| Stil | Responstid [s] | Oversving [%] | Kommentar |
 |---|---|---|---|
 | `r1` rolig | | | |
 | `r2` rask | | | |
 | `r3` raskest | | | |
 
-Observasjoner fra forstyrrelsesforsøket:
+Hva vi så ved forstyrrelse:
 
 ---
 
 ## Refleksjon
 
-> **Utkast – skriv om med egne ord og egne erfaringer.** Punktene under bygger på det som faktisk skjedde underveis i prosjektet, men refleksjonen skal være deres egen.
+### Hva var vanskelig?
 
-### Hva var faglig utfordrende?
-
-- **Pumpa tåler ikke PWM.** Vi planla vanlig PWM, men pumpa gikk bare ved full utgang. Vi måtte bytte til tidsproporsjonal styring, og det gjør at PID-en bare kan oppdatere pådraget hvert 2. sekund. Det begrenser hvor rask regulatoren kan bli, særlig D-leddet.
-- **Feilsøking av koblingen.** Første oppkobling oppførte seg feil, og pumpa gikk uten styresignal. Vi løste det ved å måle spenninger steg for steg og sammenligne koblingen med skjemaet.
-- **Støy og sensor.** Avstandsmåling mot en vannflate gir variasjon. Vi brukte filtrering (median og lavpass) og forklarer valgene i teoridelen.
-- **Å forstå integrallagring.** *[Legg til hva dere observerte.]*
+- **Pumpa og PWM.** Hele planen vår var å styre pumpa med PWM, men den gikk bare på full effekt. Det tok en stund før vi skjønte at det var pumpa og ikke koden eller koblingen som var problemet. Vi endte med av/på-styring, men det gjør at regulatoren bare kan endre pådraget hvert 2. sekund.
+- **Koblingen.** Første gang vi koblet opp gikk pumpa hele tiden, selv uten signal fra ESP32. Vi målte oss fram steg for steg og sammenlignet med skjemaet til vi fant feilen.
+- **Støy fra sensoren.** Det er ikke helt enkelt å måle avstand ned til en vannflate, og målingene hoppet litt. Vi måtte filtrere for at det skulle fungere, spesielt for D-leddet.
+- **Integrallagring.** *[Skriv hva dere så.]*
 
 ### Hva fungerte?
 
-- *[Hva fungerte godt? Hvilke forsøk ga tydeligst forskjell mellom P, I og D?]*
+- *[Fyll inn]*
 
 ### Hva lærte vi?
 
-- *[Hver gruppemedlem skriver 2–3 egne punkter her.]*
+- *[Hver av oss skriver 2–3 punkter]*
 
-### Selvkritikk og forbedringspunkter
+### Hva kunne vi gjort bedre?
 
-| Svakhet | Mulig forbedring |
+| Svakhet | Hva vi kunne gjort |
 |---|---|
-| Pådraget oppdateres bare hvert 2. sekund, og pumpa går av/på i stedet for å gå jevnt | En børstemotorpumpe som tåler PWM, eller en regulert DC-forsyning, ville gitt jevn flyt og raskere sløyfe |
-| Ingen automatisk nødstopp i vanlig drift (vi fjernet den bevisst for å kunne demonstrere uten avbrudd) | Flottørbryter ved maksnivå koblet i serie med pumpa, uavhengig av programmet |
-| Tuningen gjelder nær nivåene den er gjort ved | Tune ved flere nivåer (tabellen støtter 6) |
-| Sensoren kan gi dårligere refleksjon fra rent vann | Flottør med hvit overflate, eller trykksensor i bunnen |
-| Utløpet er strupt, men flyten gjennom det er ikke målt | Måle utstrømming og bruke den som foroverkobling (feedforward) |
-| Resultatene bygger på ett oppsett | Gjenta forsøkene og oppgi spredning |
+| Pumpa går av/på og pådraget oppdateres bare hvert 2. sekund | Bruke en pumpe som tåler PWM |
+| Ingen automatisk nødstopp (vi tok den bort for å kunne vise demoen uten avbrudd) | Flottørbryter i serie med pumpa |
+| Tuningen gjelder best nær nivået den er gjort på | Tune på flere nivåer |
+| Sensoren kan få dårlig refleksjon fra klart vann | Flottør med hvit topp, eller trykksensor i bunnen |
+| Vi har ikke målt hvor mye som renner ut | Måle utløpet og bruke det i reguleringen (foroverkobling) |
+| Vi har bare ett oppsett og få forsøk | Gjenta forsøkene flere ganger |
 
 ---
 
-## Filstruktur
+## Arbeidsfordeling
+
+| Område | Hvem |
+|---|---|
+| Bygging av tank, rør og utløp | Benjamin |
+| Elektronikk (MOSFET, sensor, strøm) | Erling |
+| Programmering og logging | Ole |
+| Testing, tuning og rapport | Alle |
+
+---
+
+## Filer i repoet
 
 ```
 pidOpggave/
 ├── README.md
 ├── nivaaregulering/
-│   └── nivaaregulering.ino     ESP32-programmet (PID, autotuning, logging)
+│   └── nivaaregulering.ino     programmet til ESP32
 ├── python/
-│   ├── logg.py                 lagrer data fra ESP32 til CSV
-│   └── plott.py                grafer og nøkkeltall fra CSV
-├── data/                       loggfiler (CSV) fra forsøkene
-├── grafer/                     grafer fra plott.py
+│   ├── logg.py                 logger data til CSV
+│   └── plott.py                lager grafer og nøkkeltall
+├── data/                       CSV-filer fra forsøkene
+├── grafer/                     grafer
 ├── bilder/                     bilder av oppkoblingen
 └── docs/
-    └── videomanus.md           manus og opptaksplan for videoen
+    └── videomanus.md           plan for videoen
 ```
 
 ---
 
 ## Feilsøking
 
-| Symptom | Mulig årsak og tiltak |
+| Problem | Løsning |
 |---|---|
-| «Fant ikke sensoren» | SDA/SCL bytta, manglende 3V3 eller GND, eller en løs ledning |
-| Ingenting skrives i Serial Monitor | Innebygd USB: sett *USB CDC On Boot* til *Enabled*. Sjekk baudrate 115200 |
-| «Sett referanse først» | Skriv `n` (tom tank) eller `t<mm>` før `g` |
-| Pumpa går ikke | Pådraget kan være 0 fordi nivået er over settpunktet. Sjekk `niva` i statuslinjen |
-| Pumpa går uten styresignal | MOSFET-pinnene er byttet (rekkefølge fra venstre med tekstsiden mot deg: gate, drain, source), eller pumpe − går direkte til GND |
-| Nivået ser galt ut | Feil referanse. Skriv `n` med tom tank |
-| Nivået svinger | $K_p$ eller $K_i$ for høy. Reduser, eller kjør `a` på nytt |
-| `logg.py` får ingen data | Lukk Serial Monitor. Referansen må være satt. Skriv `v1` manuelt |
-| Tuning avbrytes | Se meldingen. Mulige årsaker: tanken tømmes ikke (utløp), pumpa er for svak (prøv `f100`) eller tanken er for liten for svingningene |
+| «Fant ikke sensoren» | Sjekk SDA/SCL, 3V3 og GND |
+| Ingenting i Serial Monitor | Sett *USB CDC On Boot* til *Enabled*, sjekk 115200 baud |
+| «Sett referanse først» | Skriv `n` med tom tank |
+| Pumpa går ikke | Nivået er kanskje over settpunktet, sjekk statuslinjen |
+| Pumpa går uten signal | Sjekk rekkefølgen på MOSFET-beina (gate, drain, source fra venstre med teksten mot deg) |
+| Nivået er feil | Skriv `n` på nytt med tom tank |
+| Nivået svinger | Senk $K_p$ eller $K_i$, eller kjør `a` på nytt |
+| `logg.py` får ikke data | Lukk Serial Monitor og skriv `v1` |
+| Tuningen avbrytes | Les meldingen. Kanskje utløpet er tett eller pumpa for svak (prøv `f100`) |
 
 ---
 
-## Referanser
+## Kilder
 
 - Ziegler, J. G. og Nichols, N. B. (1942). *Optimum settings for automatic controllers.* Transactions of the ASME, 64.
 - Åström, K. J. og Hägglund, T. (1984). *Automatic tuning of simple regulators with specifications on phase and amplitude margins.* Automatica, 20(5).
 - Tyreus, B. D. og Luyben, W. L. (1992). *Tuning PI controllers for integrator/dead time processes.* Industrial & Engineering Chemistry Research, 31(11).
-- STMicroelectronics: VL53L4CD (Time-of-Flight-sensor) og biblioteket *STM32duino VL53L4CD*.
+- STMicroelectronics: datablad og bibliotek for VL53L4CD.
 - Kjell & Company: Væskepumpe 240 l/t (VMA421).
